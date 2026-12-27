@@ -108,6 +108,7 @@ jobs:
           sed -i '/Game crashed! preparing crash screen/a \    { extern void android_log_crash(int, const void *, void *); android_log_crash(signalNum, info ? info->si_addr : 0, context); }' src/pc/crash_handler.c
           sed -i '/android_log_crash(signalNum/i #ifdef __ANDROID__' src/pc/crash_handler.c
           sed -i '/android_log_crash(signalNum/a #endif' src/pc/crash_handler.c
+          sed -i 's|#define GAME_NAME "sm64coopdx" // same lobby list as PC|#define GAME_NAME "sm64coop-android"|' src/pc/network/version.h
           make -j$(nproc) TOUCH_CONTROLS=1
           python3 - <<'PY'
           # The prebuilt sound data uses 8-byte pointers; rewrite it for 32-bit ARM.
