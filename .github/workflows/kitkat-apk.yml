@@ -36,6 +36,30 @@ jobs:
           sed -i '/#include <unwind.h>/a #define dprintf(fd, ...) do { char b_[512]; snprintf(b_, sizeof(b_), __VA_ARGS__); write(fd, b_, strlen(b_)); } while (0)' include/android_execinfo/execinfo.c
           sed -i 's/ __INTRODUCED_IN(24)//' include/android_execinfo/execinfo.h
           sed -i 's/arguments "-j10"/arguments "-j10", "-k"/' platform/app/build.gradle
+          cat > src/pc/android_assets.c <<'EOF'
+          #ifdef __ANDROID__
+          #include <jni.h>
+          extern void *SDL_AndroidGetJNIEnv(void);
+          extern void *SDL_AndroidGetActivity(void);
+          void SDL_AndroidCopyAssetFilesToDir(const char *destpath) {
+              JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
+              jobject activity = (jobject) SDL_AndroidGetActivity();
+              jclass cls = (*env)->GetObjectClass(env, activity);
+              jmethodID method = (*env)->GetStaticMethodID(env, cls, "copyAssetFilesToDir", "(Ljava/lang/String;)V");
+              if (method) {
+                  jstring path = (*env)->NewStringUTF(env, destpath);
+                  (*env)->CallStaticVoidMethod(env, cls, method, path);
+                  (*env)->DeleteLocalRef(env, path);
+              }
+              if ((*env)->ExceptionCheck(env)) {
+                  (*env)->ExceptionDescribe(env);
+                  (*env)->ExceptionClear(env);
+              }
+              (*env)->DeleteLocalRef(env, cls);
+              (*env)->DeleteLocalRef(env, activity);
+          }
+          #endif
+          EOF
           make -j$(nproc) TOUCH_CONTROLS=1
           chmod +x platform/gradlew
           ./platform/gradlew assembleDebug
