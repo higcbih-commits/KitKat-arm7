@@ -109,6 +109,75 @@ jobs:
           sed -i '/android_log_crash(signalNum/i #ifdef __ANDROID__' src/pc/crash_handler.c
           sed -i '/android_log_crash(signalNum/a #endif' src/pc/crash_handler.c
           make -j$(nproc) TOUCH_CONTROLS=1
+          python3 - <<'PY'
+          # The prebuilt sound data uses 8-byte pointers; rewrite it for 32-bit ARM.
+          import struct
+          d = "build/us_pc/sound/"
+
+          def u32(b, o):
+              return struct.unpack_from("<I", b, o)[0]
+
+          def ptr(b, o):
+              value, high = struct.unpack_from("<II", b, o)
+              assert high == 0, "not 64-bit sound data"
+              return value
+
+          def put(b, o, size, fmt, *values):
+              new = struct.pack(fmt, *values)
+              b[o:o + size] = new + bytes(size - len(new))
+
+          def header(src, out):
+              count = struct.unpack_from("<H", src, 2)[0]
+              table = [(ptr(src, 8 + 16 * i), u32(src, 16 + 16 * i)) for i in range(count)]
+              flat = [v for entry in table for v in entry]
+              put(out, 4, 4 + 16 * count, "<%dI" % len(flat), *flat)
+              return table
+
+          def bank(src, out, base):
+              instruments, drums = u32(src, base), u32(src, base + 4)
+              body = base + 16
+              drum_list = ptr(src, body)
+              inst = [ptr(src, body + 8 + 8 * i) for i in range(instruments)]
+              put(out, body, 8 + 8 * instruments, "<%dI" % (1 + instruments), drum_list, *inst)
+
+              def sample(p):
+                  o = body + p
+                  put(out, o, 40, "<IIIII", u32(src, o), ptr(src, o + 8),
+                      ptr(src, o + 16), ptr(src, o + 24), u32(src, o + 32))
+
+              def sound(o):
+                  p = ptr(src, o)
+                  if p:
+                      sample(p)
+                  return p, src[o + 8:o + 12]
+
+              for p in set(inst) - {0}:
+                  o = body + p
+                  sounds = [sound(o + 16 + 16 * i) for i in range(3)]
+                  put(out, o, 64, "<4sII4sI4sI4s", bytes(src[o:o + 4]), ptr(src, o + 8),
+                      *[v for s in sounds for v in s])
+
+              if drums:
+                  drum_pointers = [ptr(src, body + drum_list + 8 * i) for i in range(drums)]
+                  put(out, body + drum_list, 8 * drums, "<%dI" % drums, *drum_pointers)
+                  for p in set(drum_pointers) - {0}:
+                      o = body + p
+                      s = sound(o + 8)
+                      put(out, o, 32, "<4sI4sI", bytes(src[o:o + 4]), s[0], s[1], ptr(src, o + 24))
+
+          for name in ["sound_data.ctl", "sound_data.tbl", "sequences.bin"]:
+              src = open(d + name, "rb").read()
+              out = bytearray(src)
+              table = header(src, out)
+              if name == "sound_data.ctl":
+                  for offset in sorted({offset for offset, length in table if length}):
+                      bank(src, out, offset)
+              assert len(out) == len(src)
+              open(d + name, "wb").write(out)
+              with open(d + name + ".inc.c", "w") as f:
+                  f.write(",".join(map(str, out)) + "\n")
+              print("converted", name, len(table), "entries")
+          PY
           chmod +x platform/gradlew
           ./platform/gradlew assembleDebug
       - uses: actions/upload-artifact@v4
