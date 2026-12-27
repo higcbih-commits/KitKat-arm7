@@ -206,6 +206,21 @@ jobs:
           """
           edit("src/pc/android_assets.c", lambda s: s + fraction)
           PY
+          python3 - <<'PY'
+          # Write the game's network messages into sm64-log.txt.
+          p = "src/pc/debuglog.h"
+          s = open(p, newline="").read()
+          for old, new in [
+              ('#define Printf(...) __android_log_print(ANDROID_LOG_DEBUG, "sm64coopdx", __VA_ARGS__)',
+               '#define Printf(...) fprintf(stderr, __VA_ARGS__)'),
+              ("((configDebugInfo || gCLIOpts.headless) ?", "(1 ?"),
+              ("(configDebugError ?", "(1 ?"),
+          ]:
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          open(p, "w", newline="").write(s)
+          PY
+          sed -i 's/LOCAL_CPPFLAGS := -O2 -std=c++17 -DJUICE_STATIC/& -DLOGGING/' Android.mk
           make -j$(nproc) TOUCH_CONTROLS=1
           python3 - <<'PY'
           # The prebuilt sound data uses 8-byte pointers; rewrite it for 32-bit ARM.
