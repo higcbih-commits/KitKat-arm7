@@ -34,6 +34,8 @@ jobs:
           sed -i 's/^LOCAL_SHORT_COMMANDS := true/&\nLOCAL_CPPFLAGS := -std=gnu++17/' Android.mk
           sed -i '/#include <ifaddrs.h>/a #define getifaddrs(x) (-1)\n#define freeifaddrs(x) ((void)0)' deps/coopnet/common/socket.cpp
           sed -i '/#include <unwind.h>/a #define dprintf(fd, ...) do { char b_[512]; snprintf(b_, sizeof(b_), __VA_ARGS__); write(fd, b_, strlen(b_)); } while (0)' include/android_execinfo/execinfo.c
+          sed -i 's/ __INTRODUCED_IN(24)//' include/android_execinfo/execinfo.h
+          sed -i 's/arguments "-j10"/arguments "-j10", "-k"/' platform/app/build.gradle
           make -j$(nproc) TOUCH_CONTROLS=1
           chmod +x platform/gradlew
           ./platform/gradlew assembleDebug
