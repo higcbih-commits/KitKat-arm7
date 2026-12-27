@@ -128,85 +128,6 @@ jobs:
           open(p, "w", newline="").write(s)
           PY
           python3 - <<'PY'
-          def edit(path, function):
-              s = open(path, newline="").read()
-              s = function(s)
-              open(path, "w", newline="").write(s)
-
-          def one(s, old, new, count=1):
-              assert s.count(old) == count, (old, s.count(old))
-              return s.replace(old, new)
-
-          # Pixelated mode: draw fewer pixels and let Android stretch them to the screen.
-          java_method = """
-              @Override
-              protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-                  super.onSizeChanged(w, h, oldw, oldh);
-                  int percent = 50;
-                  try {
-                      java.io.File file = new java.io.File(android.os.Environment.getExternalStorageDirectory(),
-                              "com.maniscat2.sm64coopdx/renderscale.txt");
-                      java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(file));
-                      try {
-                          percent = Integer.parseInt(reader.readLine().trim());
-                      } finally {
-                          reader.close();
-                      }
-                  } catch (Exception e) {
-                      // No file or not a number: keep the default.
-                  }
-                  percent = Math.max(25, Math.min(100, percent));
-                  getHolder().setFixedSize(w * percent / 100, h * percent / 100);
-              }
-          """
-
-          def surface(s):
-              # Touches are measured on the screen, not on the smaller picture.
-              s = one(s, "event.getX(i) / mWidth", "event.getX(i) / getWidth()", 3)
-              s = one(s, "event.getY(i) / mHeight", "event.getY(i) / getHeight()", 3)
-              end = s.rindex("}")
-              return s[:end] + java_method + s[end:]
-
-          edit("platform/app/src/main/java/org/libsdl/app/SDLSurface.java", surface)
-
-          # Menus are sized in pixels, so shrink them by the same amount.
-          wrapper = """
-          f32 djui_gfx_get_scale(void) {
-          #ifdef __ANDROID__
-              extern float android_render_fraction(void);
-              if (configDjuiScale != 0) { return djui_gfx_get_scale_full() * android_render_fraction(); }
-          #endif
-              return djui_gfx_get_scale_full();
-          }
-          """
-
-          def gfx(s):
-              s = one(s, "f32 djui_gfx_get_scale(void) {", "static f32 djui_gfx_get_scale_full(void) {")
-              return s + wrapper
-
-          edit("src/pc/djui/djui_gfx.c", gfx)
-
-          fraction = """
-          #ifdef __ANDROID__
-          float android_render_fraction(void) {
-              static int percent = 0;
-              if (percent == 0) {
-                  percent = 50;
-                  FILE *f = fopen("/sdcard/com.maniscat2.sm64coopdx/renderscale.txt", "r");
-                  if (f) {
-                      if (fscanf(f, "%d", &percent) != 1) { percent = 50; }
-                      fclose(f);
-                  }
-                  if (percent < 25) { percent = 25; }
-                  if (percent > 100) { percent = 100; }
-              }
-              return percent / 100.0f;
-          }
-          #endif
-          """
-          edit("src/pc/android_assets.c", lambda s: s + fraction)
-          PY
-          python3 - <<'PY'
           # Write the game's network messages into sm64-log.txt.
           p = "src/pc/debuglog.h"
           s = open(p, newline="").read()
@@ -221,6 +142,157 @@ jobs:
           open(p, "w", newline="").write(s)
           PY
           sed -i 's/LOCAL_CPPFLAGS := -O2 -std=c++17 -DJUICE_STATIC/& -DLOGGING/' Android.mk
+          python3 - <<'PY'
+          # Pixelation slider: draw the picture small in one corner, then stretch it over the screen.
+          def edit(path, changes, append=""):
+              s = open(path, newline="").read()
+              for old, new in changes:
+                  assert s.count(old) == 1, (path, old)
+                  s = s.replace(old, new)
+              open(path, "w", newline="").write(s + append)
+
+          helpers = """
+          extern unsigned int configPixelation;
+          static float pix_scale = 1.0f;
+          static int pix_view[4], pix_clip[4];
+
+          static void pix_apply(const int *r, bool scissor) {
+              if (r[2] <= 0 || r[3] <= 0) { return; }
+              int x = (int) (r[0] * pix_scale), y = (int) (r[1] * pix_scale);
+              int w = (int) ((r[0] + r[2]) * pix_scale + 0.999f) - x;
+              int h = (int) ((r[1] + r[3]) * pix_scale + 0.999f) - y;
+              if (scissor) { glScissor(x, y, w, h); } else { glViewport(x, y, w, h); }
+          }
+
+          static GLuint pix_compile(GLenum type, const char *source) {
+              GLuint shader = glCreateShader(type);
+              glShaderSource(shader, 1, &source, NULL);
+              glCompileShader(shader);
+              return shader;
+          }
+
+          static void pix_stretch(void) {
+              static GLuint program = 0, texture = 0, buffer = 0;
+              static int tex_w = 0, tex_h = 0;
+              int width = gfx_current_dimensions.width, height = gfx_current_dimensions.height;
+              int w = (int) (width * pix_scale + 0.999f), h = (int) (height * pix_scale + 0.999f);
+              if (pix_scale >= 1.0f || w <= 0 || h <= 0) { return; }
+
+              GLint old_active = 0, old_texture = 0;
+              glGetIntegerv(GL_ACTIVE_TEXTURE, &old_active);
+              glActiveTexture(GL_TEXTURE0);
+              glGetIntegerv(GL_TEXTURE_BINDING_2D, &old_texture);
+              GLboolean depth = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND);
+              GLboolean offset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+              struct ShaderProgram *old_prg = opengl_prg;
+              if (old_prg) { gfx_opengl_unload_shader(old_prg); }
+
+              if (!program) {
+                  const float corners[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+                  program = glCreateProgram();
+                  glAttachShader(program, pix_compile(GL_VERTEX_SHADER,
+                      "attribute vec2 p; varying vec2 uv;"
+                      "void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }"));
+                  glAttachShader(program, pix_compile(GL_FRAGMENT_SHADER,
+                      "#ifdef GL_ES\\n"
+                      "precision mediump float;\\n"
+                      "#endif\\n"
+                      "varying vec2 uv; uniform sampler2D t;"
+                      "void main() { gl_FragColor = vec4(texture2D(t, uv).rgb, 1.0); }"));
+                  glBindAttribLocation(program, 0, "p");
+                  glLinkProgram(program);
+                  glGenTextures(1, &texture);
+                  glBindTexture(GL_TEXTURE_2D, texture);
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                  glGenBuffers(1, &buffer);
+                  glBindBuffer(GL_ARRAY_BUFFER, buffer);
+                  glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+              }
+
+              glBindTexture(GL_TEXTURE_2D, texture);
+              if (w != tex_w || h != tex_h) {
+                  tex_w = w; tex_h = h;
+                  glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, w, h, 0);
+              } else {
+                  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+              }
+
+              glDisable(GL_SCISSOR_TEST);
+              glDisable(GL_DEPTH_TEST);
+              glDisable(GL_BLEND);
+              glDisable(GL_POLYGON_OFFSET_FILL);
+              glViewport(0, 0, width, height);
+              glUseProgram(program);
+              glUniform1i(glGetUniformLocation(program, "t"), 0);
+              glBindBuffer(GL_ARRAY_BUFFER, buffer);
+              glEnableVertexAttribArray(0);
+              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void *) 0);
+              glDrawArrays(GL_TRIANGLES, 0, 3);
+              glDisableVertexAttribArray(0);
+
+              // Put everything back the way the game left it.
+              glBindBuffer(GL_ARRAY_BUFFER, opengl_vbo);
+              glBindTexture(GL_TEXTURE_2D, (GLuint) old_texture);
+              glActiveTexture((GLenum) old_active);
+              if (depth) { glEnable(GL_DEPTH_TEST); }
+              if (blend) { glEnable(GL_BLEND); }
+              if (offset) { glEnable(GL_POLYGON_OFFSET_FILL); }
+              glEnable(GL_SCISSOR_TEST);
+              if (old_prg) { gfx_opengl_load_shader(old_prg); }
+          }
+
+          static void gfx_opengl_set_viewport(int x, int y, int width, int height) {
+              pix_view[0] = x; pix_view[1] = y; pix_view[2] = width; pix_view[3] = height;
+              pix_apply(pix_view, false);
+          }
+
+          static void gfx_opengl_set_scissor(int x, int y, int width, int height) {
+              pix_clip[0] = x; pix_clip[1] = y; pix_clip[2] = width; pix_clip[3] = height;
+              pix_apply(pix_clip, true);
+          }
+          """
+
+          edit("src/pc/gfx/gfx_opengl.c", [
+              ("""static void gfx_opengl_set_viewport(int x, int y, int width, int height) {
+              glViewport(x, y, width, height);
+          }""", ""),
+              ("""static void gfx_opengl_set_scissor(int x, int y, int width, int height) {
+              glScissor(x, y, width, height);
+          }""", helpers.strip("\n")),
+              ("""    frame_count++;
+          """, """    frame_count++;
+              pix_scale = 1.0f - (configPixelation > 75 ? 75 : configPixelation) / 100.0f;
+              pix_apply(pix_view, false);
+              pix_apply(pix_clip, true);
+          """),
+              ("""static void gfx_opengl_end_frame(void) {
+          }""", """static void gfx_opengl_end_frame(void) {
+              pix_stretch();
+          }"""),
+          ])
+
+          edit("src/pc/configfile.c", [
+              ("""unsigned int configDrawDistance                   = 6;
+          """, """unsigned int configDrawDistance                   = 6;
+          unsigned int configPixelation                     = 50;
+          """),
+              ("""    {.name = "coop_draw_distance",""", """    {.name = "pixelation",                     .type = CONFIG_TYPE_UINT, .uintValue = &configPixelation},
+              {.name = "coop_draw_distance","""),
+          ])
+          edit("src/pc/configfile.h", [("""extern unsigned int configDrawDistance;
+          """, """extern unsigned int configDrawDistance;
+          extern unsigned int configPixelation;
+          """)])
+          edit("src/pc/djui/djui_panel_display.c", [
+              ("""        djui_checkbox_create(body, DLANG(DISPLAY, SHOW_FPS), &configShowFPS, NULL);
+          """, """        djui_checkbox_create(body, DLANG(DISPLAY, SHOW_FPS), &configShowFPS, NULL);
+                  djui_slider_create(body, "Pixelation", &configPixelation, 0, 75, NULL);
+          """),
+          ])
+          PY
           make -j$(nproc) TOUCH_CONTROLS=1
           python3 - <<'PY'
           # The prebuilt sound data uses 8-byte pointers; rewrite it for 32-bit ARM.
