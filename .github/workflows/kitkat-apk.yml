@@ -31,6 +31,7 @@ jobs:
         working-directory: sm64coopdx-Av1.5.1
         run: |
           sh ./setup_kitkat_deps.sh
+          sed -i 's/^LOCAL_SHORT_COMMANDS := true/&\nLOCAL_CPPFLAGS := -std=gnu++17/' Android.mk
           make -j$(nproc) TOUCH_CONTROLS=1
           chmod +x platform/gradlew
           ./platform/gradlew assembleDebug
