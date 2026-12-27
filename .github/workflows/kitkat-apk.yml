@@ -127,6 +127,85 @@ jobs:
                  "void djui_panel_rules_create(struct DjuiBase* caller) {\n    if (configRulesVersion != RULES_VERSION) { sOldScale = configDjuiScale; configDjuiScale = 1; }")
           open(p, "w", newline="").write(s)
           PY
+          python3 - <<'PY'
+          def edit(path, function):
+              s = open(path, newline="").read()
+              s = function(s)
+              open(path, "w", newline="").write(s)
+
+          def one(s, old, new, count=1):
+              assert s.count(old) == count, (old, s.count(old))
+              return s.replace(old, new)
+
+          # Pixelated mode: draw fewer pixels and let Android stretch them to the screen.
+          java_method = """
+              @Override
+              protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+                  super.onSizeChanged(w, h, oldw, oldh);
+                  int percent = 50;
+                  try {
+                      java.io.File file = new java.io.File(android.os.Environment.getExternalStorageDirectory(),
+                              "com.maniscat2.sm64coopdx/renderscale.txt");
+                      java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(file));
+                      try {
+                          percent = Integer.parseInt(reader.readLine().trim());
+                      } finally {
+                          reader.close();
+                      }
+                  } catch (Exception e) {
+                      // No file or not a number: keep the default.
+                  }
+                  percent = Math.max(25, Math.min(100, percent));
+                  getHolder().setFixedSize(w * percent / 100, h * percent / 100);
+              }
+          """
+
+          def surface(s):
+              # Touches are measured on the screen, not on the smaller picture.
+              s = one(s, "event.getX(i) / mWidth", "event.getX(i) / getWidth()", 3)
+              s = one(s, "event.getY(i) / mHeight", "event.getY(i) / getHeight()", 3)
+              end = s.rindex("}")
+              return s[:end] + java_method + s[end:]
+
+          edit("platform/app/src/main/java/org/libsdl/app/SDLSurface.java", surface)
+
+          # Menus are sized in pixels, so shrink them by the same amount.
+          wrapper = """
+          f32 djui_gfx_get_scale(void) {
+          #ifdef __ANDROID__
+              extern float android_render_fraction(void);
+              if (configDjuiScale != 0) { return djui_gfx_get_scale_full() * android_render_fraction(); }
+          #endif
+              return djui_gfx_get_scale_full();
+          }
+          """
+
+          def gfx(s):
+              s = one(s, "f32 djui_gfx_get_scale(void) {", "static f32 djui_gfx_get_scale_full(void) {")
+              return s + wrapper
+
+          edit("src/pc/djui/djui_gfx.c", gfx)
+
+          fraction = """
+          #ifdef __ANDROID__
+          float android_render_fraction(void) {
+              static int percent = 0;
+              if (percent == 0) {
+                  percent = 50;
+                  FILE *f = fopen("/sdcard/com.maniscat2.sm64coopdx/renderscale.txt", "r");
+                  if (f) {
+                      if (fscanf(f, "%d", &percent) != 1) { percent = 50; }
+                      fclose(f);
+                  }
+                  if (percent < 25) { percent = 25; }
+                  if (percent > 100) { percent = 100; }
+              }
+              return percent / 100.0f;
+          }
+          #endif
+          """
+          edit("src/pc/android_assets.c", lambda s: s + fraction)
+          PY
           make -j$(nproc) TOUCH_CONTROLS=1
           python3 - <<'PY'
           # The prebuilt sound data uses 8-byte pointers; rewrite it for 32-bit ARM.
