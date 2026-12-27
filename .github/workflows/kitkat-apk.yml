@@ -293,6 +293,38 @@ jobs:
           """),
           ])
           PY
+          # Fix "Failed to join the lobby" on 32-bit (coopdx issue 1473).
+          sed -i 's/std::size_t hash;/uint64_t hash;/; s/sizeof(std::size_t)/sizeof(uint64_t)/' deps/coopnet/common/mpacket.hpp
+          grep -q 'uint64_t hash;' deps/coopnet/common/mpacket.hpp
+          python3 - <<'PY'
+          # Keep text and HUD sharp: stretch the 3D picture before they are drawn.
+          def edit(path, old, new):
+              s = open(path, newline="").read()
+              assert s.count(old) == 1, (path, old)
+              open(path, "w", newline="").write(s.replace(old, new))
+
+          mark = "{ extern Gfx gPixelationMarker[]; gSPDisplayList(gDisplayListHead++, gPixelationMarker); }\n"
+          a = "        if (!gDjuiDisabled) {\n            djui_reset_hud_params();"
+          edit("src/game/area.c", a, "        " + mark + a)
+          b = "    sSavedDisplayListHead = gDisplayListHead;"
+          edit("src/pc/djui/djui.c", b, "    " + mark + b)
+          c = "static void gfx_flush(void) {"
+          edit("src/pc/gfx/gfx_pc.c", c, "Gfx gPixelationMarker[] = { gsSPEndDisplayList() };\nextern void gfx_opengl_unpixelate(void);\n\n" + c)
+          edit("src/pc/gfx/gfx_pc.c", "            case G_DL:\n",
+               "            case G_DL:\n"
+               "                if ((Gfx *) seg_addr(cmd->words.w1) == gPixelationMarker) {\n"
+               "                    gfx_flush();\n"
+               "                    gfx_opengl_unpixelate();\n"
+               "                    break;\n"
+               "                }\n")
+          with open("src/pc/gfx/gfx_opengl.c", "a") as f:
+              f.write("\nvoid gfx_opengl_unpixelate(void) {\n"
+                      "    pix_stretch();\n"
+                      "    pix_scale = 1.0f;\n"
+                      "    pix_apply(pix_view, false);\n"
+                      "    pix_apply(pix_clip, true);\n"
+                      "}\n")
+          PY
           make -j$(nproc) TOUCH_CONTROLS=1
           python3 - <<'PY'
           # The prebuilt sound data uses 8-byte pointers; rewrite it for 32-bit ARM.
