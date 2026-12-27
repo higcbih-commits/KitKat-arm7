@@ -58,8 +58,56 @@ jobs:
               (*env)->DeleteLocalRef(env, cls);
               (*env)->DeleteLocalRef(env, activity);
           }
+          #include <dlfcn.h>
+          #include <execinfo.h>
+          #include <signal.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <ucontext.h>
+          #include <unistd.h>
+          static void log_address(const char *label, void *addr) {
+              Dl_info d;
+              if (dladdr(addr, &d) && d.dli_fname) {
+                  fprintf(stderr, "%s %p %s +0x%lx %s\n", label, addr, d.dli_fname,
+                          (unsigned long) ((uintptr_t) addr - (uintptr_t) d.dli_fbase),
+                          d.dli_sname ? d.dli_sname : "?");
+              } else {
+                  fprintf(stderr, "%s %p ?\n", label, addr);
+              }
+          }
+          void android_log_crash(int sig, const void *fault, void *context) {
+              fprintf(stderr, "CRASH signal %d, fault address %p\n", sig, fault);
+          #ifdef __arm__
+              if (context) {
+                  ucontext_t *uc = (ucontext_t *) context;
+                  log_address("pc", (void *) uc->uc_mcontext.arm_pc);
+                  log_address("lr", (void *) uc->uc_mcontext.arm_lr);
+              }
+          #endif
+              void *trace[32];
+              int count = backtrace(trace, 32);
+              for (int i = 0; i < count; i++) { log_address("frame", trace[i]); }
+          }
+          static void log_abort(int sig) {
+              android_log_crash(sig, 0, 0);
+              signal(sig, SIG_DFL);
+              raise(sig);
+          }
+          __attribute__((constructor)) static void start_log(void) {
+              if (freopen("/sdcard/sm64-log.txt", "w", stderr)) {
+                  setvbuf(stderr, NULL, _IONBF, 0);
+                  dup2(fileno(stderr), 1);
+                  setvbuf(stdout, NULL, _IONBF, 0);
+                  fprintf(stderr, "log started\n");
+              }
+              signal(SIGABRT, log_abort);
+          }
           #endif
           EOF
+          sed -i '/Game crashed! preparing crash screen/a \    { extern void android_log_crash(int, const void *, void *); android_log_crash(signalNum, info ? info->si_addr : 0, context); }' src/pc/crash_handler.c
+          sed -i '/android_log_crash(signalNum/i #ifdef __ANDROID__' src/pc/crash_handler.c
+          sed -i '/android_log_crash(signalNum/a #endif' src/pc/crash_handler.c
           make -j$(nproc) TOUCH_CONTROLS=1
           chmod +x platform/gradlew
           ./platform/gradlew assembleDebug
